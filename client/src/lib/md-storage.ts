@@ -73,11 +73,19 @@ export function disconnectFile(): void {
 // ---- Markdown serialization ----
 
 function escapeField(val: string): string {
-  return val.replace(/\|/g, "\\|").replace(/\n/g, "\\n");
+  // Backslash MUST be escaped first so a literal "\n" or "\|" inside user text
+  // cannot be misread as the escapes below (CodeQL js/incomplete-sanitization).
+  return val.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\n/g, "\\n");
 }
 
 function unescapeField(val: string): string {
-  return val.replace(/\\n/g, "\n").replace(/\\\|/g, "|");
+  // Exact inverse of escapeField: "\\" -> "\", "\n" -> newline, "\|" -> "|".
+  // Any other backslash sequence is left untouched, so markdown files written
+  // by older versions (which did not escape backslashes) still load: their
+  // "\n" meant a real newline and any "\x" was preserved as-is.
+  return val.replace(/\\(\\|n|\|)/g, (_match, c: string) =>
+    c === "n" ? "\n" : c
+  );
 }
 
 // C6 fix: NaN-safe parseInt that doesn't treat 0 as falsy
