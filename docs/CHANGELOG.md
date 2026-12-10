@@ -6,6 +6,37 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.9.2] - 2026-12-10
+
+### Fixed
+
+- **Data corruption on save/load** — markdown field escaping did not escape backslashes, so titles like `C:\node_modules` silently turned `\n` sequences into real newlines on reload. Both serializers fixed with backward-compatible loading; regression-tested including legacy files.
+
+### Security
+
+- Upgraded to **Express 5** (path-to-regexp v8) and removed the unreferenced legacy template entry.
+- Markdown storage escaping fixed as above (CodeQL `js/incomplete-sanitization`).
+- All code-scanning findings resolved: fixed or dismissed with documented reasons (single-user, no-login design).
+
+### Changed
+
+- Upgraded vite to 8 (with the required JSX config fix), vitest to 5, dotenv to 18, superjson to 2, lucide-react to 1.x, nanoid to 6, and all minor/patch dependencies.
+- E2e suite no longer fails before noon UTC (morning-ritual modal was blocking interaction tests).
+- Removed the unused react-resizable-panels scaffolding.
+
+### Added
+
+- Community health files (CONTRIBUTING, SECURITY, SUPPORT, CODE_OF_CONDUCT), structured issue templates and PR template.
+- Unraid Community Apps readiness: container template at the repo root with a working TemplateURL, healthchecks documented.
+- Continuous security scanning: Dependabot (alerts, security updates, weekly update PRs), secret scanning with push protection, CodeQL.
+
+### Verified before release
+
+- 530/530 unit tests, full e2e suite green (78 passed), production build clean.
+- Upgrade test: data saved by v1.9.1 (Windows paths, Arabic text, quotes, emoji, newlines, pipes) loads byte-identical on this version.
+
+---
+
 ## [1.9.1] - 2026-11-09
 
 ### Added
