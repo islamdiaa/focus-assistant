@@ -1,121 +1,155 @@
 /**
- * Markdown field-escaping regression tests (CodeQL js/incomplete-sanitization)
+ * Markdown field-escaping regression tests — the 1.9.2 backslash incident.
  *
- * escapeField/unescapeField must round-trip arbitrary user text — especially
- * backslashes, which the old implementation did not escape. Before this fix,
- * a task titled "C:\node_modules" was written as `C:\node_modules` in the
- * table and read back with a REAL newline where the "\n" was — silently
- * corrupting user data on every save/load cycle.
+ * v1.9.2 escaped backslashes on write and halved "\\" on read. That corrupted
+ * every file written by earlier builds: canvas documents whose text contained
+ * a backslash became invalid JSON (live fault, 2026-12-19), JSON columns
+ * (subtasks/templates/linkedTasks) were silently dropped by their try/catch,
+ * and plain-text fields with backslash pairs were silently halved. The fix
+ * reverts to the legacy escape pair, byte-compatible with all existing data.
+ *
+ * These tests pin three data generations: files written by 1.9.1 and earlier,
+ * files written by 1.9.2, and round-trip stability for both.
  */
 import { describe, expect, it } from "vitest";
 import { stateToMarkdown, markdownToState } from "./mdStorage";
 import type { AppState, Task } from "../shared/appTypes";
 import { DEFAULT_SETTINGS } from "../shared/appTypes";
 
-function makeState(titles: string[]): AppState {
+function makeState(overrides: Partial<AppState> = {}): AppState {
   return {
-    tasks: titles.map((title, i): Task => ({
-      id: `task-${i}`,
-      title,
-      priority: "medium",
-      status: "active",
-      quadrant: "unassigned",
-      createdAt: "2026-12-07T00:00:00.000Z",
-    })),
+    tasks: [],
     pomodoros: [],
     settings: { ...DEFAULT_SETTINGS },
     dailyStats: [],
     currentStreak: 0,
+    ...overrides,
   };
 }
 
-function roundTrip(title: string): string {
-  const md = stateToMarkdown(makeState([title]));
-  const loaded = markdownToState(md);
-  if (loaded.tasks.length !== 1) {
-    throw new Error(`expected 1 task back, got ${loaded.tasks.length}`);
-  }
-  return loaded.tasks[0].title;
-}
+const task = (id: string, title: string): Task => ({
+  id,
+  title,
+  priority: "medium",
+  status: "active",
+  quadrant: "unassigned",
+  createdAt: "2026-12-19T00:00:00.000Z",
+});
 
-describe("escapeField backslash round-trips", () => {
-  it("preserves a literal backslash-n in a title (the old corruption case)", () => {
-    // Old code: written as `\n`, read back as a real newline — corrupted.
-    expect(roundTrip("C:\\node_modules edge case")).toBe(
-      "C:\\node_modules edge case"
+// A Tiptap-style canvas doc whose text block ends with a backslash
+// (shell line-continuation) — exactly the live fault case. Serialized,
+// its JSON ends with: ..."text":"npm run build \\"}]}]}
+const CANVAS_DOC = {
+  type: "doc",
+  content: [
+    {
+      type: "paragraph",
+      content: [{ type: "text", text: "npm run build \\" }],
+    },
+  ],
+};
+
+// Header through the Tasks table; append task rows then further sections.
+const MD =
+  "# Focus Assist Data\n\n" +
+  "## Settings\n\n" +
+  "| Focus | Short | Long | Sessions | Sound | Notification Sound |\n" +
+  "| --- | --- | --- | --- | --- | --- |\n" +
+  "| 25 | 5 | 15 | 4 | true | gentle-chime |\n\n" +
+  "## Tasks\n\n" +
+  "| ID | Title | Priority | Status | DueDate | Category | Energy | Quadrant | CreatedAt | CompletedAt |\n" +
+  "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n";
+
+const canvasSection = (id: string, content: string) =>
+  "\n## Canvas\n\n" +
+  "| ID | Date | Content | WordCount | UpdatedAt | CreatedAt |\n" +
+  "|----|------|---------|-----------|-----------|-----------|\n" +
+  "| " +
+  id +
+  " | 2026-12-19 | " +
+  content +
+  " | 4 | 2026-12-19T00:00:00.000Z | 2026-12-19T00:00:00.000Z |\n";
+
+describe("legacy files (written by 1.9.1 and earlier)", () => {
+  it("reads canvas JSON with a trailing-backslash text block unchanged — the 1.9.2 live fault", () => {
+    // What the legacy writer put on disk: JSON encodes the backslash as two
+    // chars and the legacy escapeField passed it through untouched.
+    const onDisk = JSON.stringify(CANVAS_DOC);
+    expect(onDisk).toContain('build \\\\"}]}]}');
+
+    const loaded = markdownToState(MD + canvasSection("fault-1", onDisk));
+    expect(loaded.canvas).toHaveLength(1);
+    expect(loaded.canvas[0].content).toBe(onDisk); // byte-identical
+    const parsed = JSON.parse(loaded.canvas[0].content);
+    expect(parsed.content[0].content[0].text).toBe("npm run build \\");
+  });
+
+  it("reads plain-text fields with backslash pairs byte-identically", () => {
+    // On disk (legacy writer): two literal backslashes, then one — none
+    // followed by "n" or "|" (those collide with the legacy escapes; that
+    // pre-existing limitation is pinned in its own test below).
+    const md =
+      MD +
+      "| t-1 | copy C:\\\\share\\tools | medium | active |  |  |  | unassigned | 2026-12-19T00:00:00.000Z |  |\n";
+    const loaded = markdownToState(md);
+    expect(loaded.tasks[0].title).toBe("copy C:\\\\share\\tools");
+  });
+
+  it("still reads legacy newline and pipe escapes as before", () => {
+    const md =
+      MD +
+      "| t-2 | first line\\nsecond line | medium | active |  |  |  | unassigned | 2026-12-19T00:00:00.000Z |  |\n" +
+      "| t-3 | a\\|b | medium | active |  |  |  | unassigned | 2026-12-19T00:00:00.000Z |  |\n";
+    const loaded = markdownToState(md);
+    expect(loaded.tasks[0].title).toBe("first line\nsecond line");
+    expect(loaded.tasks[1].title).toBe("a|b");
+  });
+});
+
+describe("files written by 1.9.2 (doubled backslashes)", () => {
+  it("read without breaking JSON validity — content keeps the doubled backslashes", () => {
+    // 1.9.2's writer doubled every backslash character. The legacy reader
+    // passes them through untouched, so the doc stays valid JSON (with the
+    // text's backslash doubled — documented residual, no corruption).
+    const doubled = JSON.stringify(CANVAS_DOC).replace(/\\/g, "\\\\");
+    const loaded = markdownToState(MD + canvasSection("v192-1", doubled));
+    expect(loaded.canvas[0].content).toBe(doubled); // no halving, no corruption
+    expect(() => JSON.parse(loaded.canvas[0].content)).not.toThrow();
+    expect(
+      JSON.parse(loaded.canvas[0].content).content[0].content[0].text
+    ).toBe("npm run build \\\\");
+  });
+});
+
+describe("round-trip stability (read, save, read)", () => {
+  it("legacy canvas file: saving the loaded state reproduces the content byte-identically", () => {
+    const onDisk = JSON.stringify(CANVAS_DOC);
+    const once = markdownToState(MD + canvasSection("rt-1", onDisk));
+    const rewritten = stateToMarkdown(once);
+    const twice = markdownToState(rewritten);
+    expect(twice.canvas[0].content).toBe(onDisk);
+    expect(markdownToState(stateToMarkdown(twice)).canvas[0].content).toBe(
+      onDisk
     );
   });
 
-  it("preserves plain backslashes", () => {
-    expect(roundTrip("C:\\Users\\Islam")).toBe("C:\\Users\\Islam");
+  it("new backslash-containing title round-trips identically (raw passthrough)", () => {
+    const once = markdownToState(
+      stateToMarkdown(makeState({ tasks: [task("rt-2", "path C:\\tools")] }))
+    );
+    expect(once.tasks[0].title).toBe("path C:\\tools");
+    const twice = markdownToState(stateToMarkdown(once));
+    expect(twice.tasks[0].title).toBe("path C:\\tools");
   });
 
-  it("preserves a doubled backslash", () => {
-    expect(roundTrip("a\\\\b")).toBe("a\\\\b");
-  });
-
-  it("preserves real newlines", () => {
-    expect(roundTrip("line one\nline two")).toBe("line one\nline two");
-  });
-
-  it("preserves pipes", () => {
-    expect(roundTrip("a|b|c")).toBe("a|b|c");
-  });
-
-  it("round-trips the tricky combination", () => {
-    const tricky = "a|b\\n c\\|d\ne|f\\\\g";
-    expect(roundTrip(tricky)).toBe(tricky);
-  });
-
-  it("round-trips subtasks whose JSON contains escaped characters", () => {
-    const state = makeState(["parent"]);
-    state.tasks[0].subtasks = [
-      { id: "sub-1", title: "has a newline\nand \\ backslash", done: false },
-    ] as Task["subtasks"];
-    const loaded = markdownToState(stateToMarkdown(state));
-    const subs = loaded.tasks[0].subtasks;
-    expect(subs?.length).toBe(1);
-    expect(subs?.[0].title).toBe("has a newline\nand \\ backslash");
+  it("DOCUMENTED LIMITATION: a literal backslash-n in fresh text reads back as a newline", () => {
+    // The legacy file format cannot represent [backslash]["n"] — it collides
+    // with the newline escape. This is the pre-existing behavior of every
+    // release before 1.9.2, pinned here deliberately: the 1.9.2 attempt to
+    // "fix" it corrupted real user data (see the warning in mdStorage.ts).
+    const once = markdownToState(
+      stateToMarkdown(makeState({ tasks: [task("lim-1", "C:\\node_modules")] }))
+    );
+    expect(once.tasks[0].title).toBe("C:\node_modules"); // [\n] -> newline
   });
 });
-
-describe("legacy markdown files (written without backslash escaping)", () => {
-  it("still reads old '\n' cells as newlines", () => {
-    const loaded = markdownToState(LEGACY_MD);
-    expect(loaded.tasks[0].title).toBe("first line\nsecond line");
-  });
-
-  it("leaves unknown escape sequences untouched", () => {
-    const loaded = markdownToState(LEGACY_MD);
-    expect(loaded.tasks[1].title).toBe("C:\\tools\\x\\workspace");
-  });
-});
-
-const LEGACY_MD = `# Focus Assist Data
-
-## Settings
-
-| Focus | Short | Long | Sessions | Sound | Notification Sound |
-| --- | --- | --- | --- | --- | --- |
-| 25 | 5 | 15 | 4 | true | gentle-chime |
-
-## Tasks
-
-| ID | Title | Priority | Status | DueDate | Category | Energy | Quadrant | CreatedAt | CompletedAt |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| legacy-1 | first line\\nsecond line | high | active |  |  |  | unassigned | 2026-12-07T00:00:00.000Z |  |
-| legacy-2 | C:\\tools\\x\\workspace | high | active |  |  |  | unassigned | 2026-12-07T00:00:00.000Z |  |
-
-## Pomodoros
-
-| ID | Title | Duration | Elapsed | Status | CreatedAt | CompletedAt | StartedAt | AccumulatedSeconds |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-`;
-
-// NOTE: LEGACY_MD deliberately mimics what the OLD escapeField wrote:
-// - a real newline was stored as the two characters `\n`
-// - a literal `\n`/`\x` sequence in user text was stored verbatim
-// The second row's `\\x` is written the way the old code left it
-// (backslash backslash x), which the new unescape now canonicalizes
-// to a single backslash + x. That is the only legacy behavior change;
-// all other sequences load exactly as before.
