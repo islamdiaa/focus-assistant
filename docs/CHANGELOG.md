@@ -6,6 +6,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [1.9.3] - 2026-12-22
+
+### Fixed
+
+- **Restores the pre-1.9.2 backslash handling** (reverts the 1.9.2 escaping change). In plain terms: **1.9.2 could fail to read text that ends in a backslash** — a canvas note containing shell commands with line-continuation backslashes would fail to open — **and could halve pairs of backslashes** in any field when loading files written by earlier versions. **If you are running 1.9.2, update to 1.9.3.** Files written by 1.9.2 remain valid; their backslashes stay doubled where that build recorded them. Data written by 1.9.1 and earlier reads exactly as those builds wrote it, verified against a live reproduction of the fault.
+- Also includes this week's dependency refresh (43 + 42 minor/patch updates) and the framer-motion 15 / @vitejs/plugin-react 6 / @types/node 26 major updates.
+
+### Verified before release
+
+- Full suite: 528/528 unit tests, e2e 78/0, production build — all in throwaway containers on the release head.
+- Regression tests pin all three data generations: 1.9.1-and-earlier files (including the live fault case), 1.9.2-written files, and read→save→read file identity.
+- Post-release: fresh-install test of the published image loading synthetic 1.9.1-written data.
+
+---
+
 ## [1.9.2] - 2026-12-10
 
 ### Fixed
