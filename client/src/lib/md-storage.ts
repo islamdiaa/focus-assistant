@@ -71,21 +71,18 @@ export function disconnectFile(): void {
 }
 
 // ---- Markdown serialization ----
+//
+// ⚠️ Do NOT add backslash escaping here — see the warning and full rationale
+// in server/mdStorage.ts. The 1.9.2 escaping change corrupted existing
+// files' backslash content (canvas JSON broke; text fields halved) and was
+// reverted. Keep this mirror byte-identical to the server implementation.
 
 function escapeField(val: string): string {
-  // Backslash MUST be escaped first so a literal "\n" or "\|" inside user text
-  // cannot be misread as the escapes below (CodeQL js/incomplete-sanitization).
-  return val.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\n/g, "\\n");
+  return val.replace(/\|/g, "\\|").replace(/\n/g, "\\n");
 }
 
 function unescapeField(val: string): string {
-  // Exact inverse of escapeField: "\\" -> "\", "\n" -> newline, "\|" -> "|".
-  // Any other backslash sequence is left untouched, so markdown files written
-  // by older versions (which did not escape backslashes) still load: their
-  // "\n" meant a real newline and any "\x" was preserved as-is.
-  return val.replace(/\\(\\|n|\|)/g, (_match, c: string) =>
-    c === "n" ? "\n" : c
-  );
+  return val.replace(/\\n/g, "\n").replace(/\\\|/g, "|");
 }
 
 // C6 fix: NaN-safe parseInt that doesn't treat 0 as falsy

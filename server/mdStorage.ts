@@ -30,21 +30,26 @@ async function ensureDataDir() {
 }
 
 // ---- Markdown serialization ----
+//
+// ⚠️ Do NOT add backslash escaping here. A 1.9.2 attempt to "fix" the
+// incomplete-sanitization CodeQL finding escaped backslashes on write and
+// halved "\\" on read — which corrupted every EXISTING file's backslash
+// content: canvas documents' JSON (any text containing a backslash became
+// invalid JSON — verified live 2026-12-19 and covered by
+// mdStorage.escape.test.ts), subtask/template JSON (silently dropped by
+// their try/catch), and plain-text fields (silent halving). The pre-1.9.2
+// file format fundamentally cannot represent a literal backslash followed
+// by "n" or "|" (it collides with the newline/pipe escapes), and files
+// from the two writer generations are indistinguishable on disk — so the
+// only safe behavior is the legacy pair below, byte-compatible with all
+// existing data. See PR #53 and the 2026-12-19 fault report.
 
 function escapeField(val: string): string {
-  // Backslash MUST be escaped first so a literal "\n" or "\|" inside user text
-  // cannot be misread as the escapes below (CodeQL js/incomplete-sanitization).
-  return val.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\n/g, "\\n");
+  return val.replace(/\|/g, "\\|").replace(/\n/g, "\\n");
 }
 
 function unescapeField(val: string): string {
-  // Exact inverse of escapeField: "\\" -> "\", "\n" -> newline, "\|" -> "|".
-  // Any other backslash sequence is left untouched, so markdown files written
-  // by older versions (which did not escape backslashes) still load: their
-  // "\n" meant a real newline and any "\x" was preserved as-is.
-  return val.replace(/\\(\\|n|\|)/g, (_match, c: string) =>
-    c === "n" ? "\n" : c
-  );
+  return val.replace(/\\n/g, "\n").replace(/\\\|/g, "|");
 }
 
 // C6 fix: NaN-safe parseInt that doesn't treat 0 as falsy
