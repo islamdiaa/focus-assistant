@@ -200,6 +200,17 @@ Each reviews the full PR from a different angle:
 - `git checkout main && git pull origin main`
 - Re-run full verification on main
 
+## Operating Lessons (learned from real incidents, 2026)
+
+Rules for any agent working on this repo. Each one exists because something actually broke.
+
+1. **Data-format changes require the three-generation test matrix.** Any change to how the markdown file is read or written must be tested against: files written by the previous format (including JSON columns — canvas, subtasks, templates — with backslashes and trailing-backslash text), files written by the new code, and read→save→read byte identity. Incident: v1.9.2 escaped backslashes and corrupted existing canvas documents in live use (2026-12-19; fixed in #53 / v1.9.3). The in-code warning in `mdStorage.ts` stands: do not re-attempt backslash escaping.
+2. **Match the Playwright image to the lockfile before running e2e.** Check `node_modules/@playwright/test/package.json` version and use the same `mcr.microsoft.com/playwright:v<version>-noble` image; mismatches produce mass bogus failures. Incidents: 2026-12-07 and 2026-12-15 (96 phantom failures, image 1.64/1.65 vs test 1.66).
+3. **Any time-of-day-dependent UI must be pinned in e2e fixtures.** The morning-ritual modal blocked all interaction tests that ran before noon UTC (latent since March; caught 2026-12-07). `e2e/fixtures.ts` pins the browser hour — keep any new time-dependent feature out of e2e the same way.
+4. **Rebase remaining lockfile PRs immediately after each lockfile-touching merge.** Incidents: 2026-12-15 and 2026-12-18 rebase chains. After merging any PR touching `pnpm-lock.yaml`, rebase every other open PR before treating its CI as current.
+5. **On workflow `startup_failure` or runs not being created, check githubstatus.com before re-triggering.** Incidents: 2026-12-07 Actions major outage (startup failures, then swallowed publish events). Re-trigger with empty commits only after the platform recovers, and re-verify the publish pipeline end-to-end afterwards.
+6. **Warn on the branch-hopping `node_modules` trap.** After checking out a branch whose dependencies differ, run `pnpm install --frozen-lockfile` before type checks or pushes; stale `node_modules` fails the husky pre-push hook with a misleading TypeScript error (2026-12-07, 2026-12-08).
+
 ## Known Issues & Workarounds
 
 - **Worktree creation fails**: `.claude/` owned by root, no sudo. Workaround: run agents without isolation, assign non-overlapping files.
